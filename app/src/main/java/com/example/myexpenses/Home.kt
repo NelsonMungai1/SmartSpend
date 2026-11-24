@@ -1,20 +1,25 @@
 package com.example.myexpenses
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Button
 import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.util.Locale
 
 class Home : AppCompatActivity() {
+
+    private val SMS_PERMISSION_CODE = 101
 
     lateinit var welcomeText: TextView
     lateinit var logoutBtn: Button
@@ -59,17 +64,97 @@ class Home : AppCompatActivity() {
         loadSavedData()
         updateDashboardUI()
 
-        // 3. Click listener for "Paste / Test M-Pesa SMS"
+        // 3. Request Permissions at runtime if not granted
+        checkSmsPermission()
+        checkOverlayPermission()
+
+        // 4. Handle incoming SMS if the activity was launched by an SMS
+        handleIncomingSmsIntent(intent)
+
+        // 5. Click listener for "Paste / Test M-Pesa SMS"
         simulateSmsBtn.setOnClickListener {
             showPasteSmsDialog()
         }
 
-        // 4. Logout button
+        // 6. Logout button
         logoutBtn.setOnClickListener {
             Toast.makeText(this, "Logged out successfully", Toast.LENGTH_SHORT).show()
             val intent = Intent(this, MainActivity::class.java)
             startActivity(intent)
             finish()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingSmsIntent(intent)
+    }
+
+    private fun handleIncomingSmsIntent(intent: Intent?) {
+        val sms = intent?.getStringExtra("NEW_MPESA_SMS")
+        if (!sms.isNullOrEmpty()) {
+            parseAndPromptSms(sms)
+            intent.removeExtra("NEW_MPESA_SMS")
+        }
+    }
+
+    private fun checkSmsPermission() {
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECEIVE_SMS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS),
+                SMS_PERMISSION_CODE
+            )
+        }
+    }
+
+    private fun checkOverlayPermission() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            if (!android.provider.Settings.canDrawOverlays(this)) {
+                AlertDialog.Builder(this)
+                    .setTitle("Allow Floating M-Pesa Alerts")
+                    .setMessage("To automatically show the 'What was this for?' popup over WhatsApp, YouTube, and other apps when an M-Pesa arrives, please allow 'Display over other apps'.")
+                    .setPositiveButton("Open Settings") { _, _ ->
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                        startActivity(intent)
+                    }
+                    .setNegativeButton("Later", null)
+                    .show()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Reload saved totals whenever returning to Home screen
+        loadSavedData()
+        updateDashboardUI()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == SMS_PERMISSION_CODE) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "M-Pesa SMS tracking enabled!", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "SMS permission needed to automatically track M-Pesa",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 

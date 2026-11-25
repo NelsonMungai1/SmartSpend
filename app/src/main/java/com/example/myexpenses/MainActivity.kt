@@ -18,6 +18,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // 1. Check if user is already logged in (Persistent Session)
+        val sharedPreferences = getSharedPreferences("UserPrefs", MODE_PRIVATE)
+        val isLoggedIn = sharedPreferences.getBoolean("is_logged_in", false)
+        val currentUserKey = sharedPreferences.getString("current_logged_in_user", null)
+
+        if (isLoggedIn && !currentUserKey.isNullOrEmpty()) {
+            val intent = Intent(this, Home::class.java)
+            startActivity(intent)
+            finish()
+            return
+        }
+
         enableEdgeToEdge()
         setContentView(R.layout.activity_main)
 
@@ -28,13 +41,11 @@ class MainActivity : AppCompatActivity() {
         forgotPasswordText = findViewById(R.id.forgot_password_text)
 
         loginBtn.setOnClickListener {
-            // 1. Read and remove whitespaces
-            val username = usernameInput.text.toString().trim()
+            val inputIdentifier = usernameInput.text.toString().trim()
             val password = PasswordInput.text.toString().trim()
 
-            // 2. Check if the fields are empty before we login
-            if (username.isEmpty()) {
-                usernameInput.error = "Username is required"
+            if (inputIdentifier.isEmpty()) {
+                usernameInput.error = "Username or Email is required"
                 usernameInput.requestFocus()
                 return@setOnClickListener
             }
@@ -44,31 +55,22 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            // 3. Read saved account from SharedPreferences
-            val sharedPreferences = getSharedPreferences("UserPrefs", MODE_PRIVATE)
-            val savedUsername = sharedPreferences.getString("username", null)
-            val savedEmail = sharedPreferences.getString("email", null)
-            val savedPassword = sharedPreferences.getString("password", null)
-
-            // Check if any user has registered yet
-            if (savedUsername == null || savedPassword == null) {
-                Toast.makeText(
-                    this,
-                    "No account found! Please register first.",
-                    Toast.LENGTH_LONG
-                ).show()
-                return@setOnClickListener
+            // Multi-user lookup: Determine user key from username or email
+            val lowerIdentifier = inputIdentifier.lowercase()
+            val userKey = if (sharedPreferences.contains("user_${lowerIdentifier}_password")) {
+                lowerIdentifier
+            } else {
+                sharedPreferences.getString("email_to_user_${lowerIdentifier}", null)
             }
 
-            // Check if the entered username (or email) and password match
-            val isUserMatch = username.equals(savedUsername, ignoreCase = true) ||
-                    (savedEmail != null && username.equals(savedEmail, ignoreCase = true))
-
-            if (!isUserMatch) {
-                usernameInput.error = "Invalid username or email"
+            if (userKey == null) {
+                usernameInput.error = "No account found with this username or email"
                 usernameInput.requestFocus()
                 return@setOnClickListener
             }
+
+            val savedPassword = sharedPreferences.getString("user_${userKey}_password", null)
+            val displayName = sharedPreferences.getString("user_${userKey}_username", userKey)
 
             if (password != savedPassword) {
                 PasswordInput.error = "Incorrect password"
@@ -76,20 +78,23 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            // 4. Credentials match -> Login successful!
-            Toast.makeText(this, "Welcome back, $savedUsername!", Toast.LENGTH_SHORT).show()
+            // Successful login: Save persistent active session
+            sharedPreferences.edit()
+                .putBoolean("is_logged_in", true)
+                .putString("current_logged_in_user", userKey)
+                .apply()
+
+            Toast.makeText(this, "Welcome back, $displayName!", Toast.LENGTH_SHORT).show()
             val intent = Intent(this, Home::class.java)
             startActivity(intent)
             finish()
         }
 
-        // Click on "Forgot Password?"
         forgotPasswordText.setOnClickListener {
             val intent = Intent(this, ForgotPasswordActivity::class.java)
             startActivity(intent)
         }
 
-        // Click on "Don't have an account? Register"
         registertext.setOnClickListener {
             val intent = Intent(this, Registration_Activity::class.java)
             startActivity(intent)

@@ -52,25 +52,28 @@ class ForgotPasswordActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            // 2. Check if the entered email matches the saved account in SharedPreferences
+            // 2. Lookup user by email in multi-user index
             val sharedPreferences = getSharedPreferences("UserPrefs", MODE_PRIVATE)
-            val savedEmail = sharedPreferences.getString("email", null)
+            val lowerEmail = email.lowercase()
+            val associatedUsernameKey = sharedPreferences.getString("email_to_user_${lowerEmail}", null)
 
-            if (savedEmail == null || !savedEmail.equals(email, ignoreCase = true)) {
+            if (associatedUsernameKey == null) {
                 emailInput.error = "No account found with this email"
                 emailInput.requestFocus()
                 return@setOnClickListener
             }
 
-            // 3. Save the new password
-            sharedPreferences.edit().putString("password", newPassword).apply()
+            // 3. Update the password for that specific user
+            sharedPreferences.edit()
+                .putString("user_${associatedUsernameKey}_password", newPassword)
+                .apply()
 
             Toast.makeText(this, "Password reset successful! Please login.", Toast.LENGTH_SHORT).show()
-            finish() // Return to Login screen
+            finish()
         }
 
         backToLoginText.setOnClickListener {
-            finish() // Return to Login screen
+            finish()
         }
     }
 }

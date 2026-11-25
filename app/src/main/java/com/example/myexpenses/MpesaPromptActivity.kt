@@ -29,11 +29,20 @@ class MpesaPromptActivity : AppCompatActivity() {
     lateinit var reasonInput: EditText
     lateinit var saveBtn: Button
 
-    // State tracking
     private var isSelfTransferState = false
+    private var currentUserKey: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val prefs = getSharedPreferences("UserPrefs", MODE_PRIVATE)
+        currentUserKey = prefs.getString("current_logged_in_user", "") ?: ""
+
+        if (currentUserKey.isEmpty()) {
+            Toast.makeText(this, "Please login to categorize transactions", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
@@ -70,14 +79,14 @@ class MpesaPromptActivity : AppCompatActivity() {
         // 1. Extract Transaction Reference Code
         val txCode = extractTransactionCode(sms)
 
-        // 2. Cross-SMS Deduplication Check
+        // 2. Cross-SMS Deduplication Check for Current User
         if (txCode.isNotEmpty() && isAlreadyLogged(txCode)) {
             Toast.makeText(this, "Linked transfer ($txCode) already recorded!", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
 
-        // 3. Detect Transaction Direction & Paybill Possibilities
+        // 3. Detect Direction & Paybill Possibilities
         val upperSms = sms.uppercase()
         val isIncome = upperSms.contains("YOU HAVE RECEIVED") ||
                 upperSms.contains("CREDITED") ||
@@ -86,7 +95,6 @@ class MpesaPromptActivity : AppCompatActivity() {
         val isWithdrawal = upperSms.contains("WITHDRAW KSH") || upperSms.contains("WITHDRAWAL")
         val isDeposit = upperSms.contains("GIVE KSH") || upperSms.contains("DEPOSIT")
 
-        // Check if transaction is an M-Pesa to Bank / Paybill transfer
         val couldBeSelfOrBill = provider == "M-PESA" && (
                 upperSms.contains("EQUITY") ||
                         upperSms.contains("KCB") ||
@@ -98,7 +106,6 @@ class MpesaPromptActivity : AppCompatActivity() {
                         upperSms.contains("FOR ACCOUNT")
                 )
 
-        // 4. Extract Amount & Fee
         val amount = extractAmount(sms)
         if (amount == 0.0) {
             finish()
@@ -107,21 +114,17 @@ class MpesaPromptActivity : AppCompatActivity() {
         val fee = extractFee(sms)
         val party = extractParty(sms, isIncome, isWithdrawal)
 
-        // 5. Setup UI & 1-Tap Toggle
         if (couldBeSelfOrBill) {
-            // Show the 1-tap choice container
             toggleContainer.visibility = View.VISIBLE
-            radioExpense.isChecked = true // Defaults to Expense/Bill so you never miss expenses!
+            radioExpense.isChecked = true
             isSelfTransferState = false
-
             updateBadgeForExpense(provider)
 
-            // Listen to 1-tap radio toggle changes
             radioGroup.setOnCheckedChangeListener { _, checkedId ->
                 if (checkedId == R.id.radio_self_transfer) {
                     isSelfTransferState = true
                     typeBadge.text = "SELF TRANSFER ($provider ➡️ MY BANK)"
-                    typeBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#7E57C2")) // Purple
+                    typeBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#7E57C2"))
                     reasonInput.setText("Deposit to My Bank Account")
                     questionLabel.text = "Notes (Optional)"
                 } else {
@@ -137,17 +140,17 @@ class MpesaPromptActivity : AppCompatActivity() {
             when {
                 isIncome -> {
                     typeBadge.text = "MONEY IN ($provider)"
-                    typeBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#4CAF50")) // Green
+                    typeBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#4CAF50"))
                     reasonInput.hint = "e.g., Salary, Client payment, Refund"
                 }
                 isWithdrawal -> {
                     typeBadge.text = "CASH WITHDRAWAL (Agent)"
-                    typeBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#FFA000")) // Amber
+                    typeBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#FFA000"))
                     reasonInput.hint = "What will this cash be used for?"
                 }
                 isDeposit -> {
                     typeBadge.text = "CASH DEPOSIT"
-                    typeBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2196F3")) // Blue
+                    typeBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2196F3"))
                     reasonInput.hint = "Source of cash? (e.g., Pocket cash, Savings)"
                 }
                 else -> {
@@ -172,7 +175,7 @@ class MpesaPromptActivity : AppCompatActivity() {
             val finalReason = if (isSelfTransferState && reason.isEmpty()) "Deposit to My Bank Account" else reason
             val category = classify(finalReason, isIncome, isWithdrawal, isDeposit, isSelfTransferState)
 
-            saveTransaction(
+            saveUserTransaction(
                 amount = amount,
                 fee = fee,
                 isIncome = isIncome,
@@ -192,7 +195,7 @@ class MpesaPromptActivity : AppCompatActivity() {
 
     private fun updateBadgeForExpense(provider: String) {
         typeBadge.text = "MONEY OUT ($provider / Bill)"
-        typeBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#EF5350")) // Red
+        typeBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#EF5350"))
     }
 
     private fun extractTransactionCode(sms: String): String {
@@ -207,7 +210,7 @@ class MpesaPromptActivity : AppCompatActivity() {
 
     private fun isAlreadyLogged(code: String): Boolean {
         val prefs = getSharedPreferences("UserPrefs", MODE_PRIVATE)
-        val loggedCodes = prefs.getString("loggedTxCodes", "") ?: ""
+        val loggedCodes = prefs.getString("data_${currentUserKey}_txCodes", "") ?: ""
         return loggedCodes.contains(code)
     }
 
@@ -276,7 +279,7 @@ class MpesaPromptActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveTransaction(
+    private fun saveUserTransaction(
         amount: Double,
         fee: Double,
         isIncome: Boolean,
@@ -289,23 +292,19 @@ class MpesaPromptActivity : AppCompatActivity() {
         provider: String
     ) {
         val prefs = getSharedPreferences("UserPrefs", MODE_PRIVATE)
-        var totalIncome = prefs.getFloat("totalIncome", 0f).toDouble()
-        var totalExpense = prefs.getFloat("totalExpense", 0f).toDouble()
-        var totalFees = prefs.getFloat("totalFees", 0f).toDouble()
-        var transactionHistory = prefs.getString("transactionHistory", "") ?: ""
-        var loggedCodes = prefs.getString("loggedTxCodes", "") ?: ""
+        val prefix = "data_${currentUserKey}"
+
+        var totalIncome = prefs.getFloat("${prefix}_income", 0f).toDouble()
+        var totalExpense = prefs.getFloat("${prefix}_expense", 0f).toDouble()
+        var totalFees = prefs.getFloat("${prefix}_fees", 0f).toDouble()
+        var transactionHistory = prefs.getString("${prefix}_history", "") ?: ""
+        var loggedCodes = prefs.getString("${prefix}_txCodes", "") ?: ""
 
         when {
-            isSelfTransfer -> {
-                // Internal transfer: principal is NOT an expense, only the fee is added!
-            }
+            isSelfTransfer -> {}
             isIncome -> totalIncome += amount
-            isDeposit -> {
-                // Wallet top-up
-            }
-            isWithdrawal -> {
-                totalExpense += amount
-            }
+            isDeposit -> {}
+            isWithdrawal -> totalExpense += amount
             else -> totalExpense += amount
         }
         totalFees += fee
@@ -324,11 +323,11 @@ class MpesaPromptActivity : AppCompatActivity() {
         transactionHistory = if (transactionHistory.isEmpty()) newEntry else "$newEntry\n\n$transactionHistory"
 
         prefs.edit()
-            .putFloat("totalIncome", totalIncome.toFloat())
-            .putFloat("totalExpense", totalExpense.toFloat())
-            .putFloat("totalFees", totalFees.toFloat())
-            .putString("transactionHistory", transactionHistory)
-            .putString("loggedTxCodes", loggedCodes)
+            .putFloat("${prefix}_income", totalIncome.toFloat())
+            .putFloat("${prefix}_expense", totalExpense.toFloat())
+            .putFloat("${prefix}_fees", totalFees.toFloat())
+            .putString("${prefix}_history", transactionHistory)
+            .putString("${prefix}_txCodes", loggedCodes)
             .apply()
     }
 

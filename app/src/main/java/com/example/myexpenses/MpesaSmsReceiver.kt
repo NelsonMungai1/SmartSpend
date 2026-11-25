@@ -25,7 +25,6 @@ class MpesaSmsReceiver : BroadcastReceiver() {
             val upperSender = sender.uppercase()
             val upperText = smsText.uppercase()
 
-            // 1. Identify Provider (M-Pesa vs Banks)
             val isMpesa = upperSender.contains("MPESA") ||
                     upperText.contains("CONFIRMED.") ||
                     upperText.contains("YOU HAVE RECEIVED") ||
@@ -56,16 +55,33 @@ class MpesaSmsReceiver : BroadcastReceiver() {
                     else -> "BANK"
                 }
 
-                Log.i("SmartSpendReceiver", "$provider transaction detected! Launching floating prompt...")
+                // Check if user is currently logged in
+                val prefs = context.getSharedPreferences("UserPrefs", Context.MODE_PRIVATE)
+                val isLoggedIn = prefs.getBoolean("is_logged_in", false)
 
-                val promptIntent = Intent(context, MpesaPromptActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    putExtra("NEW_MPESA_SMS", smsText)
-                    putExtra("TRANSACTION_PROVIDER", provider)
+                if (isLoggedIn) {
+                    Log.i("SmartSpendReceiver", "User is logged in! Launching floating prompt for $provider...")
+
+                    val promptIntent = Intent(context, MpesaPromptActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        putExtra("NEW_MPESA_SMS", smsText)
+                        putExtra("TRANSACTION_PROVIDER", provider)
+                    }
+                    context.startActivity(promptIntent)
+                } else {
+                    Log.i("SmartSpendReceiver", "User is logged out. Queuing transaction for next login...")
+
+                    // Queue the SMS in pending list with delimiter "###---###"
+                    val currentQueue = prefs.getString("pending_sms_queue", "") ?: ""
+                    val item = "$provider:::$smsText"
+                    val newQueue = if (currentQueue.isEmpty()) item else "$currentQueue###---###$item"
+
+                    prefs.edit()
+                        .putString("pending_sms_queue", newQueue)
+                        .apply()
                 }
-                context.startActivity(promptIntent)
             }
         }
     }

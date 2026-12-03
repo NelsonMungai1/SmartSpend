@@ -14,6 +14,12 @@ import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.example.myexpenses.data.AppDatabase
+import com.example.myexpenses.data.TransactionEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MpesaPromptActivity : AppCompatActivity() {
@@ -76,18 +82,34 @@ class MpesaPromptActivity : AppCompatActivity() {
             return
         }
 
-        // 1. Extract Transaction Reference Code
-        val txCode = extractTransactionCode(sms)
-
-        // 2. Cross-SMS Deduplication Check for Current User
-        if (txCode.isNotEmpty() && isAlreadyLogged(txCode)) {
-            Toast.makeText(this, "Linked transfer ($txCode) already recorded!", Toast.LENGTH_SHORT).show()
+        // Ignore cancelled/failed/reversed SMS even if pasted manually
+        val upperSms = sms.uppercase()
+        if (upperSms.contains("FAILED") || upperSms.contains("CANCELLED") ||
+            upperSms.contains("CANCELED") || upperSms.contains("INSUFFICIENT") ||
+            upperSms.contains("REVERSED") || upperSms.contains("WRONG PIN")
+        ) {
+            Toast.makeText(this, "Ignored cancelled/failed transaction.", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
 
-        // 3. Detect Direction & Paybill Possibilities
-        val upperSms = sms.uppercase()
+        val txCode = extractTransactionCode(sms)
+
+        lifecycleScope.launch {
+            if (txCode.isNotEmpty()) {
+                val existing = withContext(Dispatchers.IO) {
+                    AppDatabase.getDatabase(this@MpesaPromptActivity)
+                        .transactionDao()
+                        .findByTxCode(currentUserKey, txCode)
+                }
+                if (existing != null) {
+                    Toast.makeText(this@MpesaPromptActivity, "Linked transfer ($txCode) already recorded!", Toast.LENGTH_SHORT).show()
+                    finish()
+                    return@launch
+                }
+            }
+        }
+
         val isIncome = upperSms.contains("YOU HAVE RECEIVED") ||
                 upperSms.contains("CREDITED") ||
                 upperSms.contains("CREDIT")
@@ -113,6 +135,7 @@ class MpesaPromptActivity : AppCompatActivity() {
         }
         val fee = extractFee(sms)
         val party = extractParty(sms, isIncome, isWithdrawal)
+        val (txDate, txTime) = extractDateTime(sms)
 
         if (couldBeSelfOrBill) {
             toggleContainer.visibility = View.VISIBLE
@@ -163,7 +186,8 @@ class MpesaPromptActivity : AppCompatActivity() {
         amountText.text = "Ksh ${formatMoney(amount)}"
         val feeLabel = if (fee > 0.0) "Fee: Ksh ${formatMoney(fee)}" else "No Fee"
         val codeLabel = if (txCode.isNotEmpty()) "Ref: $txCode  •  " else ""
-        detailsText.text = if (party.isNotEmpty()) "$party  •  $codeLabel$feeLabel" else "$codeLabel$feeLabel"
+        val dtLabel = if (txDate.isNotEmpty()) "$txDate $txTime  •  " else ""
+        detailsText.text = if (party.isNotEmpty()) "$party  •  $dtLabel$codeLabel$feeLabel" else "$dtLabel$codeLabel$feeLabel"
 
         saveBtn.setOnClickListener {
             val reason = reasonInput.text.toString().trim()
@@ -175,21 +199,58 @@ class MpesaPromptActivity : AppCompatActivity() {
             val finalReason = if (isSelfTransferState && reason.isEmpty()) "Deposit to My Bank Account" else reason
             val category = classify(finalReason, isIncome, isWithdrawal, isDeposit, isSelfTransferState)
 
-            saveUserTransaction(
-                amount = amount,
-                fee = fee,
-                isIncome = isIncome,
-                isWithdrawal = isWithdrawal,
-                isDeposit = isDeposit,
-                isSelfTransfer = isSelfTransferState,
-                category = category,
-                reason = finalReason,
-                txCode = txCode,
-                provider = provider
-            )
+            lifecycleScope.launch {
+                val db = AppDatabase.getDatabase(this@MpesaPromptActivity)
+                val entity = TransactionEntity(
+                    userKey = currentUserKey,
+                    txCode = txCode,
+                    amount = amount,
+                    fee = fee,
+                    party = party,
+                    provider = provider,
+                    transactionDate = txDate,
+                    transactionTime = txTime,
+                    isIncome = isIncome,
+                    isSelfTransfer = isSelfTransferState,
+                    category = category,
+                    reason = finalReason
+                )
 
-            Toast.makeText(this, "Saved: $category", Toast.LENGTH_SHORT).show()
-            finish()
+                val alertMessage = withContext(Dispatchers.IO) {
+                    db.transactionDao().insertTransaction(entity)
+
+                    // Check Budget status for Expenses!
+                    if (!isIncome && !isSelfTransferState && !isDeposit) {
+                        val budget = db.budgetDao().getBudgetForCategory(currentUserKey, category)
+                        if (budget == null) {
+                            "⚠️ Unbudgeted Expense: No budget set for '$category' (Ksh ${formatMoney(amount)})."
+                        } else {
+                            val totalSpent = db.transactionDao().getTotalSpentForCategory(currentUserKey, category)
+                            val percent = (totalSpent / budget.monthlyLimit) * 100.0
+                            when {
+                                percent >= 100.0 -> "🚨 OVER BUDGET in $category! Spent Ksh ${formatMoney(totalSpent)} of Ksh ${formatMoney(budget.monthlyLimit)} (${percent.toInt()}%)."
+                                percent >= 85.0 -> "🔴 Nearing Budget End in $category! Spent ${percent.toInt()}% (Ksh ${formatMoney(totalSpent)} / ${formatMoney(budget.monthlyLimit)})."
+                                percent >= 50.0 -> "🟡 Halfway Past Budget in $category! You've used ${percent.toInt()}% of your Ksh ${formatMoney(budget.monthlyLimit)} budget."
+                                else -> null
+                            }
+                        }
+                    } else null
+                }
+
+                if (alertMessage != null) {
+                    BudgetNotificationHelper.sendBudgetAlert(
+                        this@MpesaPromptActivity,
+                        "SmartSpend Budget Alert",
+                        alertMessage,
+                        category.hashCode()
+                    )
+                    Toast.makeText(this@MpesaPromptActivity, alertMessage, Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this@MpesaPromptActivity, "Saved: $category", Toast.LENGTH_SHORT).show()
+                }
+
+                finish()
+            }
         }
     }
 
@@ -206,12 +267,6 @@ class MpesaPromptActivity : AppCompatActivity() {
         if (refMatch != null) return refMatch.groupValues[1].uppercase()
 
         return ""
-    }
-
-    private fun isAlreadyLogged(code: String): Boolean {
-        val prefs = getSharedPreferences("UserPrefs", MODE_PRIVATE)
-        val loggedCodes = prefs.getString("data_${currentUserKey}_txCodes", "") ?: ""
-        return loggedCodes.contains(code)
     }
 
     private fun extractAmount(sms: String): Double {
@@ -243,6 +298,22 @@ class MpesaPromptActivity : AppCompatActivity() {
         }
     }
 
+    private fun extractDateTime(sms: String): Pair<String, String> {
+        var date = ""
+        var time = ""
+
+        val dtMatch = Regex("""on\s+(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})(?:\s+at\s+|\s+)(\d{1,2}:\d{2}(?:\s*[APap][Mm])?)""", RegexOption.IGNORE_CASE).find(sms)
+        if (dtMatch != null) {
+            date = dtMatch.groupValues[1]
+            time = dtMatch.groupValues[2]
+        } else {
+            val dateOnly = Regex("""(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})""").find(sms)
+            if (dateOnly != null) date = dateOnly.groupValues[1]
+        }
+
+        return Pair(date, time)
+    }
+
     private fun classify(
         description: String,
         isIncome: Boolean,
@@ -265,70 +336,20 @@ class MpesaPromptActivity : AppCompatActivity() {
             }
             else -> {
                 when {
-                    text.contains("kplc") || text.contains("token") || text.contains("water") || text.contains("wifi") || text.contains("zuku") || text.contains("safaricom") -> "Utilities & Bills"
-                    text.contains("naivas") || text.contains("quickmart") || text.contains("food") || text.contains("lunch") || text.contains("supper") || text.contains("mboga") || text.contains("chandarana") || text.contains("carrefour") -> "Food & Groceries"
-                    text.contains("matatu") || text.contains("fare") || text.contains("uber") || text.contains("bolt") || text.contains("fuel") || text.contains("stage") -> "Transport"
+                    text.contains("tithe") || text.contains("offering") || text.contains("church") || text.contains("sadaka") || text.contains("charity") -> "Tithe & Giving"
+                    text.contains("saving") || text.contains("mshwari") || text.contains("sacco") || text.contains("mmf") || text.contains("ziidi") || text.contains("chama") -> "Savings & Emergency"
+                    text.contains("kplc") || text.contains("token") || text.contains("water") || text.contains("wifi") || text.contains("zuku") || text.contains("safaricom") || text.contains("airtime") || text.contains("bundles") -> "Utilities & Bills"
+                    text.contains("naivas") || text.contains("quickmart") || text.contains("food") || text.contains("lunch") || text.contains("supper") || text.contains("mboga") || text.contains("chandarana") || text.contains("carrefour") || text.contains("gas") -> "Food & Groceries"
+                    text.contains("matatu") || text.contains("fare") || text.contains("uber") || text.contains("bolt") || text.contains("fuel") || text.contains("stage") || text.contains("boda") || text.contains("commute") -> "Transport"
                     text.contains("rent") || text.contains("house") -> "Rent & Housing"
                     text.contains("cement") || text.contains("hardware") || text.contains("timber") || text.contains("construction") || text.contains("materials") -> "Building & Hardware"
-                    text.contains("hospital") || text.contains("chemist") || text.contains("medicine") -> "Health"
-                    text.contains("fee") || text.contains("school") -> "Education & Fees"
+                    text.contains("hospital") || text.contains("chemist") || text.contains("medicine") || text.contains("haircut") || text.contains("kinyozi") -> "Health"
+                    text.contains("fee") || text.contains("school") || text.contains("helb") -> "Education & Fees"
                     isWithdrawal -> "Cash In Hand"
                     else -> "General Expense"
                 }
             }
         }
-    }
-
-    private fun saveUserTransaction(
-        amount: Double,
-        fee: Double,
-        isIncome: Boolean,
-        isWithdrawal: Boolean,
-        isDeposit: Boolean,
-        isSelfTransfer: Boolean,
-        category: String,
-        reason: String,
-        txCode: String,
-        provider: String
-    ) {
-        val prefs = getSharedPreferences("UserPrefs", MODE_PRIVATE)
-        val prefix = "data_${currentUserKey}"
-
-        var totalIncome = prefs.getFloat("${prefix}_income", 0f).toDouble()
-        var totalExpense = prefs.getFloat("${prefix}_expense", 0f).toDouble()
-        var totalFees = prefs.getFloat("${prefix}_fees", 0f).toDouble()
-        var transactionHistory = prefs.getString("${prefix}_history", "") ?: ""
-        var loggedCodes = prefs.getString("${prefix}_txCodes", "") ?: ""
-
-        when {
-            isSelfTransfer -> {}
-            isIncome -> totalIncome += amount
-            isDeposit -> {}
-            isWithdrawal -> totalExpense += amount
-            else -> totalExpense += amount
-        }
-        totalFees += fee
-
-        if (txCode.isNotEmpty()) {
-            loggedCodes = if (loggedCodes.isEmpty()) txCode else "$loggedCodes,$txCode"
-        }
-
-        val sign = when {
-            isSelfTransfer -> "↔"
-            isIncome -> "+"
-            else -> "-"
-        }
-        val feeNote = if (fee > 0.0) " (Fee: Ksh ${formatMoney(fee)})" else ""
-        val newEntry = "• [$provider | $category] $reason\n   $sign Ksh ${formatMoney(amount)}$feeNote"
-        transactionHistory = if (transactionHistory.isEmpty()) newEntry else "$newEntry\n\n$transactionHistory"
-
-        prefs.edit()
-            .putFloat("${prefix}_income", totalIncome.toFloat())
-            .putFloat("${prefix}_expense", totalExpense.toFloat())
-            .putFloat("${prefix}_fees", totalFees.toFloat())
-            .putString("${prefix}_history", transactionHistory)
-            .putString("${prefix}_txCodes", loggedCodes)
-            .apply()
     }
 
     private fun formatMoney(amount: Double): String {

@@ -2,4 +2,16 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+
+    <!-- Pretium-Inspired Fintech Palette -->
+    <color name="pretium_teal">#0E5A4E</color>
+    <color name="pretium_teal_dark">#094239</color>
+    <color name="pretium_mint_bg">#E6F2F0</color>
+    <color name="pretium_bg">#F7F9FA</color>
+    <color name="pretium_border">#E5E7EB</color>
+    <color name="pretium_text_primary">#111827</color>
+    <color name="pretium_text_secondary">#6B7280</color>
+    <color name="pretium_green">#16A34A</color>
+    <color name="pretium_red">#DC2626</color>
+    <color name="pretium_amber">#D97706</color>
 </resources>

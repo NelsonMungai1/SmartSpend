@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -18,6 +19,15 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.example.myexpenses.data.AppDatabase
+import com.example.myexpenses.data.TransactionAdapter
+import com.example.myexpenses.data.TransactionEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class Home : AppCompatActivity() {
@@ -31,14 +41,13 @@ class Home : AppCompatActivity() {
     lateinit var totalExpenseText: TextView
     lateinit var totalFeesText: TextView
     lateinit var simulateSmsBtn: Button
+    lateinit var analyticsBtn: Button
     lateinit var clearDataBtn: Button
-    lateinit var transactionsListText: TextView
+    lateinit var emptyTransactionsText: TextView
+    lateinit var recyclerView: RecyclerView
 
+    private lateinit var adapter: TransactionAdapter
     private var currentUserKey: String = ""
-    private var totalIncome = 0.0
-    private var totalExpense = 0.0
-    private var totalFees = 0.0
-    private var transactionHistory = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,7 +56,6 @@ class Home : AppCompatActivity() {
         val isLoggedIn = sharedPreferences.getBoolean("is_logged_in", false)
         currentUserKey = sharedPreferences.getString("current_logged_in_user", "") ?: ""
 
-        // If not authenticated, redirect immediately to Login
         if (!isLoggedIn || currentUserKey.isEmpty()) {
             val intent = Intent(this, MainActivity::class.java)
             startActivity(intent)
@@ -63,6 +71,7 @@ class Home : AppCompatActivity() {
             insets
         }
 
+        val userAvatarText: TextView = findViewById(R.id.user_avatar_text)
         welcomeText = findViewById(R.id.welcome_text)
         logoutBtn = findViewById(R.id.logout_button)
         netBalanceText = findViewById(R.id.net_balance_text)
@@ -70,19 +79,26 @@ class Home : AppCompatActivity() {
         totalExpenseText = findViewById(R.id.total_expense_text)
         totalFeesText = findViewById(R.id.total_fees_text)
         simulateSmsBtn = findViewById(R.id.simulate_sms_button)
+        analyticsBtn = findViewById(R.id.analytics_button)
         clearDataBtn = findViewById(R.id.clear_data_button)
-        transactionsListText = findViewById(R.id.transactions_list_text)
+        emptyTransactionsText = findViewById(R.id.empty_transactions_text)
+        recyclerView = findViewById(R.id.transactions_recycler_view)
 
-        val displayName = sharedPreferences.getString("user_${currentUserKey}_username", currentUserKey)
-        welcomeText.text = "Welcome, $displayName!"
+        // Setup RecyclerView with LinearLayoutManager
+        recyclerView.layoutManager = LinearLayoutManager(this)
+        adapter = TransactionAdapter { item ->
+            showDeleteDialog(item)
+        }
+        recyclerView.adapter = adapter
 
-        loadSavedData()
-        updateDashboardUI()
+        val displayName = sharedPreferences.getString("user_${currentUserKey}_username", currentUserKey) ?: "User"
+        welcomeText.text = "Hello, $displayName"
+        userAvatarText.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+
+        loadDashboardDataFromDatabase()
 
         checkSmsPermission()
         checkOverlayPermission()
-
-        // Check for any queued SMS received while logged out
         checkQueuedTransactions()
 
         handleIncomingSmsIntent(intent)
@@ -91,12 +107,16 @@ class Home : AppCompatActivity() {
             showPasteSmsDialog()
         }
 
+        analyticsBtn.setOnClickListener {
+            val intent = Intent(this, AnalyticsActivity::class.java)
+            startActivity(intent)
+        }
+
         clearDataBtn.setOnClickListener {
             showClearDataConfirmation()
         }
 
         logoutBtn.setOnClickListener {
-            // Clear active persistent session
             sharedPreferences.edit()
                 .putBoolean("is_logged_in", false)
                 .remove("current_logged_in_user")
@@ -111,8 +131,7 @@ class Home : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        loadSavedData()
-        updateDashboardUI()
+        loadDashboardDataFromDatabase()
         checkQueuedTransactions()
     }
 
@@ -125,9 +144,69 @@ class Home : AppCompatActivity() {
     private fun handleIncomingSmsIntent(intent: Intent?) {
         val sms = intent?.getStringExtra("NEW_MPESA_SMS")
         if (!sms.isNullOrEmpty()) {
-            parseAndPromptSms(sms)
+            val promptIntent = Intent(this, MpesaPromptActivity::class.java).apply {
+                putExtra("NEW_MPESA_SMS", sms)
+                putExtra("TRANSACTION_PROVIDER", "M-PESA")
+            }
+            startActivity(promptIntent)
             intent.removeExtra("NEW_MPESA_SMS")
         }
+    }
+
+    private fun loadDashboardDataFromDatabase() {
+        lifecycleScope.launch {
+            val dao = AppDatabase.getDatabase(this@Home).transactionDao()
+
+            val (income, expense, fees, list) = withContext(Dispatchers.IO) {
+                val inc = dao.getTotalIncome(currentUserKey)
+                val exp = dao.getTotalExpense(currentUserKey)
+                val f = dao.getTotalFees(currentUserKey)
+                val txs = dao.getAllTransactions(currentUserKey)
+                Quadruple(inc, exp, f, txs)
+            }
+
+            val netBalance = income - expense - fees
+            netBalanceText.text = "Ksh ${formatMoney(netBalance)}"
+            totalIncomeText.text = "Ksh ${formatMoney(income)}"
+            totalExpenseText.text = "Ksh ${formatMoney(expense)}"
+            totalFeesText.text = "Ksh ${formatMoney(fees)}"
+
+            if (list.isEmpty()) {
+                emptyTransactionsText.visibility = View.VISIBLE
+                recyclerView.visibility = View.GONE
+            } else {
+                emptyTransactionsText.visibility = View.GONE
+                recyclerView.visibility = View.VISIBLE
+                adapter.updateList(list)
+            }
+        }
+    }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private fun showDeleteDialog(item: TransactionEntity) {
+        AlertDialog.Builder(this)
+            .setTitle("Transaction Details")
+            .setMessage(
+                "Reason: ${item.reason}\n" +
+                "Amount: Ksh ${formatMoney(item.amount)}\n" +
+                "Party: ${item.party}\n" +
+                "Date: ${item.transactionDate} ${item.transactionTime}\n" +
+                "Fee: Ksh ${formatMoney(item.fee)}\n" +
+                "Ref: ${item.txCode}\n\n" +
+                "Would you like to delete this transaction?"
+            )
+            .setPositiveButton("Delete") { _, _ ->
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        AppDatabase.getDatabase(this@Home).transactionDao().deleteTransaction(item)
+                    }
+                    Toast.makeText(this@Home, "Transaction deleted", Toast.LENGTH_SHORT).show()
+                    loadDashboardDataFromDatabase()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun checkQueuedTransactions() {
@@ -140,7 +219,6 @@ class Home : AppCompatActivity() {
             val provider = if (parts.size > 1) parts[0] else "M-PESA"
             val smsText = if (parts.size > 1) parts[1] else parts[0]
 
-            // Remove this item from the queue
             val remainingQueue = if (items.size > 1) items.drop(1).joinToString("###---###") else ""
             prefs.edit().putString("pending_sms_queue", remainingQueue).apply()
 
@@ -232,58 +310,18 @@ class Home : AppCompatActivity() {
             .show()
     }
 
-    private fun parseAndPromptSms(sms: String) {
-        val promptIntent = Intent(this, MpesaPromptActivity::class.java).apply {
-            putExtra("NEW_MPESA_SMS", sms)
-            putExtra("TRANSACTION_PROVIDER", "M-PESA")
-        }
-        startActivity(promptIntent)
-    }
-
-    private fun updateDashboardUI() {
-        val netBalance = totalIncome - totalExpense - totalFees
-        netBalanceText.text = "Ksh ${formatMoney(netBalance)}"
-        totalIncomeText.text = "Ksh ${formatMoney(totalIncome)}"
-        totalExpenseText.text = "Ksh ${formatMoney(totalExpense)}"
-        totalFeesText.text = "Ksh ${formatMoney(totalFees)}"
-
-        if (transactionHistory.isNotEmpty()) {
-            transactionsListText.text = transactionHistory
-        } else {
-            transactionsListText.text = "No transactions recorded yet.\nIncoming M-Pesa messages will appear here!"
-        }
-    }
-
-    private fun loadSavedData() {
-        val prefs = getSharedPreferences("UserPrefs", MODE_PRIVATE)
-        val prefix = "data_${currentUserKey}"
-        totalIncome = prefs.getFloat("${prefix}_income", 0f).toDouble()
-        totalExpense = prefs.getFloat("${prefix}_expense", 0f).toDouble()
-        totalFees = prefs.getFloat("${prefix}_fees", 0f).toDouble()
-        transactionHistory = prefs.getString("${prefix}_history", "") ?: ""
-    }
-
     private fun showClearDataConfirmation() {
         AlertDialog.Builder(this)
             .setTitle("Reset Financial Data")
-            .setMessage("Are you sure you want to clear your recorded transactions and reset balances to Ksh 0.00? Your login account will stay intact.")
+            .setMessage("Are you sure you want to clear all your recorded transactions from the database? Your login account will stay intact.")
             .setPositiveButton("Reset") { _, _ ->
-                val prefs = getSharedPreferences("UserPrefs", MODE_PRIVATE)
-                val prefix = "data_${currentUserKey}"
-                prefs.edit()
-                    .remove("${prefix}_income")
-                    .remove("${prefix}_expense")
-                    .remove("${prefix}_fees")
-                    .remove("${prefix}_history")
-                    .remove("${prefix}_txCodes")
-                    .apply()
-
-                totalIncome = 0.0
-                totalExpense = 0.0
-                totalFees = 0.0
-                transactionHistory = ""
-                updateDashboardUI()
-                Toast.makeText(this, "Financial data cleared!", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        AppDatabase.getDatabase(this@Home).transactionDao().clearAllForUser(currentUserKey)
+                    }
+                    loadDashboardDataFromDatabase()
+                    Toast.makeText(this@Home, "All database transactions cleared!", Toast.LENGTH_SHORT).show()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()

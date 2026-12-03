@@ -25,13 +25,28 @@ class MpesaSmsReceiver : BroadcastReceiver() {
             val upperSender = sender.uppercase()
             val upperText = smsText.uppercase()
 
-            val isMpesa = upperSender.contains("MPESA") ||
-                    upperText.contains("CONFIRMED.") ||
-                    upperText.contains("YOU HAVE RECEIVED") ||
-                    upperText.contains("WITHDRAW KSH") ||
-                    upperText.contains("GIVE KSH")
+            // 1. IGNORE Cancelled, Failed, Reversed, or Promotional messages
+            val isFailedOrCancelled = upperText.contains("FAILED") ||
+                    upperText.contains("CANCELLED") ||
+                    upperText.contains("CANCELED") ||
+                    upperText.contains("INSUFFICIENT") ||
+                    upperText.contains("UNABLE TO COMPLETE") ||
+                    upperText.contains("INVALID") ||
+                    upperText.contains("WRONG PIN") ||
+                    upperText.contains("REVERSED") ||
+                    upperText.contains("DECLINED") ||
+                    upperText.contains("NOT COMPLETED")
 
-            val isBank = upperSender.contains("EQUITY") ||
+            if (isFailedOrCancelled) {
+                Log.i("SmartSpendReceiver", "Ignoring failed/cancelled transaction SMS.")
+                return
+            }
+
+            // 2. Identify Valid Provider (M-Pesa vs Banks)
+            val isMpesa = (upperSender.contains("MPESA") || upperText.contains("CONFIRMED.")) &&
+                    (upperText.contains("KSH") || upperText.contains("KES"))
+
+            val isBank = (upperSender.contains("EQUITY") ||
                     upperSender.contains("KCB") ||
                     upperSender.contains("COOP") ||
                     upperSender.contains("NCBA") ||
@@ -39,9 +54,9 @@ class MpesaSmsReceiver : BroadcastReceiver() {
                     upperSender.contains("ABSA") ||
                     upperSender.contains("DTB") ||
                     upperSender.contains("FAMILY") ||
-                    upperSender.contains("STANCHART") ||
-                    (upperText.contains("DEBITED") || upperText.contains("CREDITED") &&
-                            (upperText.contains("KES") || upperText.contains("KSH")))
+                    upperSender.contains("STANCHART")) &&
+                    (upperText.contains("DEBITED") || upperText.contains("CREDITED")) &&
+                    (upperText.contains("KES") || upperText.contains("KSH"))
 
             if (isMpesa || isBank) {
                 val provider = when {
@@ -55,7 +70,6 @@ class MpesaSmsReceiver : BroadcastReceiver() {
                     else -> "BANK"
                 }
 
-                // Check if user is currently logged in
                 val prefs = context.getSharedPreferences("UserPrefs", Context.MODE_PRIVATE)
                 val isLoggedIn = prefs.getBoolean("is_logged_in", false)
 
@@ -72,8 +86,6 @@ class MpesaSmsReceiver : BroadcastReceiver() {
                     context.startActivity(promptIntent)
                 } else {
                     Log.i("SmartSpendReceiver", "User is logged out. Queuing transaction for next login...")
-
-                    // Queue the SMS in pending list with delimiter "###---###"
                     val currentQueue = prefs.getString("pending_sms_queue", "") ?: ""
                     val item = "$provider:::$smsText"
                     val newQueue = if (currentQueue.isEmpty()) item else "$currentQueue###---###$item"

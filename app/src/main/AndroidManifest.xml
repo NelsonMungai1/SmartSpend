@@ -51,6 +51,10 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <activity
+            android:name=".ProfileActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
             android:name=".MpesaPromptActivity"
             android:exported="false"
             android:theme="@style/Theme.MyExpenses.Dialog"

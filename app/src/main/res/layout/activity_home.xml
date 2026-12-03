@@ -19,7 +19,7 @@
         android:paddingEnd="20dp"
         android:paddingBottom="8dp">
 
-        <!-- 1. TOP BAR: Pretium Style Avatar + Hello + Logout -->
+        <!-- 1. TOP BAR: Pretium Style Clickable Avatar + Hello + Notification/Budgets Icon -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -31,6 +31,8 @@
                 android:layout_width="42dp"
                 android:layout_height="42dp"
                 android:background="@drawable/pretium_avatar_circle"
+                android:clickable="true"
+                android:focusable="true"
                 android:gravity="center"
                 android:text="N"
                 android:textColor="#FFFFFF"
@@ -48,19 +50,15 @@
                 android:textSize="20sp"
                 android:textStyle="bold" />
 
-            <Button
-                android:id="@+id/logout_button"
-                android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:background="@drawable/pretium_input_bg"
-                android:backgroundTint="#FFFFFF"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
-                android:text="Logout"
-                android:textAllCaps="false"
-                android:textColor="#0E5A4E"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+            <ImageView
+                android:id="@+id/top_budgets_icon"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:background="@drawable/pretium_white_card"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="8dp"
+                android:src="@drawable/ic_analytics_teal" />
         </LinearLayout>
 
         <!-- 2. HERO WALLET CARD (Deep Teal Pretium Card) -->

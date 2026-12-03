@@ -32,9 +32,13 @@ import java.util.Locale
 
 class AnalyticsActivity : AppCompatActivity() {
 
-    lateinit var btnBack: Button
+    lateinit var btnBack: View
+    lateinit var navWallet: View
     lateinit var btnSetBudget: Button
     lateinit var btnImportCsv: Button
+    lateinit var heroTotalBudgetText: TextView
+    lateinit var heroTotalSpentText: TextView
+    lateinit var heroRemainingText: TextView
     lateinit var unbudgetedCard: LinearLayout
     lateinit var unbudgetedSummaryText: TextView
     lateinit var budgetsContainer: LinearLayout
@@ -55,7 +59,6 @@ class AnalyticsActivity : AppCompatActivity() {
         "Education & Fees"
     )
 
-    // File picker for importing Bank CSV statements
     private val csvPickerLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             importBankCsv(uri)
@@ -76,14 +79,19 @@ class AnalyticsActivity : AppCompatActivity() {
         currentUserKey = prefs.getString("current_logged_in_user", "") ?: ""
 
         btnBack = findViewById(R.id.btn_back_home)
+        navWallet = findViewById(R.id.nav_wallet_from_analytics)
         btnSetBudget = findViewById(R.id.btn_set_budget)
         btnImportCsv = findViewById(R.id.btn_import_csv)
+        heroTotalBudgetText = findViewById(R.id.hero_total_budget_text)
+        heroTotalSpentText = findViewById(R.id.hero_total_spent_text)
+        heroRemainingText = findViewById(R.id.hero_remaining_text)
         unbudgetedCard = findViewById(R.id.unbudgeted_card)
         unbudgetedSummaryText = findViewById(R.id.unbudgeted_summary_text)
         budgetsContainer = findViewById(R.id.budgets_container)
         breakdownContainer = findViewById(R.id.breakdown_container)
 
         btnBack.setOnClickListener { finish() }
+        navWallet.setOnClickListener { finish() }
 
         btnSetBudget.setOnClickListener { showSetBudgetDialog() }
 
@@ -101,7 +109,7 @@ class AnalyticsActivity : AppCompatActivity() {
         loadAnalytics()
     }
 
-    private fun showSetBudgetDialog() {
+    private fun showSetBudgetDialog(preselectedCategory: String? = null, existingLimit: Double? = null) {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(50, 30, 50, 10)
@@ -109,10 +117,15 @@ class AnalyticsActivity : AppCompatActivity() {
 
         val spinner = Spinner(this)
         spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, categories)
+        if (preselectedCategory != null) {
+            val idx = categories.indexOf(preselectedCategory)
+            if (idx >= 0) spinner.setSelection(idx)
+        }
 
         val amountInput = EditText(this).apply {
             hint = "Monthly Limit (e.g., 15000)"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            if (existingLimit != null) setText(existingLimit.toInt().toString())
         }
 
         layout.addView(TextView(this).apply { text = "Select Category:" })
@@ -124,7 +137,7 @@ class AnalyticsActivity : AppCompatActivity() {
         layout.addView(amountInput)
 
         AlertDialog.Builder(this)
-            .setTitle("Set Category Budget")
+            .setTitle(if (existingLimit != null) "Update Budget" else "Set Category Budget")
             .setView(layout)
             .setPositiveButton("Save Budget") { _, _ ->
                 val selectedCategory = spinner.selectedItem.toString()
@@ -168,6 +181,13 @@ class AnalyticsActivity : AppCompatActivity() {
                 Triple(b, br, tot)
             }
 
+            val totalBudgeted = budgets.sumOf { it.monthlyLimit }
+            val remaining = totalBudgeted - totalExpense
+
+            heroTotalBudgetText.text = "Ksh ${formatMoney(totalBudgeted)}"
+            heroTotalSpentText.text = "Ksh ${formatMoney(totalExpense)}"
+            heroRemainingText.text = "Ksh ${formatMoney(remaining)}"
+
             val spentByCategory = breakdown.associate { it.category to it.total }
             val budgetedCategoryNames = budgets.map { it.category }.toSet()
 
@@ -183,13 +203,14 @@ class AnalyticsActivity : AppCompatActivity() {
                 unbudgetedCard.visibility = View.GONE
             }
 
-            // 2. Render Budgets vs Actual Progress Bars
+            // 2. Render Clean White Pretium-Style Budget Cards
             budgetsContainer.removeAllViews()
             if (budgets.isEmpty()) {
                 budgetsContainer.addView(TextView(this@AnalyticsActivity).apply {
                     text = "No budgets set yet. Tap '+ Set Budget' above to start tracking!"
-                    setTextColor(Color.parseColor("#B0BEC5"))
-                    setPadding(8, 8, 8, 8)
+                    setTextColor(Color.parseColor("#6B7280"))
+                    setBackgroundResource(R.drawable.pretium_white_card)
+                    setPadding(40, 40, 40, 40)
                 })
             } else {
                 for (budget in budgets) {
@@ -199,51 +220,68 @@ class AnalyticsActivity : AppCompatActivity() {
 
                     val card = LinearLayout(this@AnalyticsActivity).apply {
                         orientation = LinearLayout.VERTICAL
-                        setBackgroundResource(R.drawable.rounded_corner)
-                        backgroundTintList = ColorStateList.valueOf(Color.parseColor("#263238"))
-                        setPadding(32, 24, 32, 24)
+                        setBackgroundResource(R.drawable.pretium_white_card)
+                        setPadding(36, 28, 36, 28)
                         val params = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT
                         )
                         params.bottomMargin = 20
                         layoutParams = params
+                        setOnClickListener {
+                            showBudgetOptionsDialog(budget)
+                        }
                     }
 
                     val statusBadge = when {
-                        rawPercent >= 100 -> "🚨 OVER BUDGET ($rawPercent%)"
+                        rawPercent >= 100 -> "🚨 OVER ($rawPercent%)"
                         rawPercent >= 85 -> "🔴 NEARING END ($rawPercent%)"
                         rawPercent >= 50 -> "🟡 HALFWAY ($rawPercent%)"
                         else -> "🟢 ON TRACK ($rawPercent%)"
                     }
 
+                    val titleRow = LinearLayout(this@AnalyticsActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                    }
+
                     val titleText = TextView(this@AnalyticsActivity).apply {
-                        text = "${budget.category}  •  $statusBadge"
-                        setTextColor(Color.WHITE)
+                        text = budget.category
+                        setTextColor(Color.parseColor("#111827"))
                         textSize = 15f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+
+                    val badgeText = TextView(this@AnalyticsActivity).apply {
+                        text = statusBadge
+                        setTextColor(Color.parseColor("#0E5A4E"))
+                        textSize = 12f
                         setTypeface(null, android.graphics.Typeface.BOLD)
                     }
 
+                    titleRow.addView(titleText)
+                    titleRow.addView(badgeText)
+
                     val amountText = TextView(this@AnalyticsActivity).apply {
-                        text = "Spent: Ksh ${formatMoney(spent)} / Budget: Ksh ${formatMoney(budget.monthlyLimit)}"
-                        setTextColor(Color.parseColor("#B0BEC5"))
+                        text = "Spent Ksh ${formatMoney(spent)} of Ksh ${formatMoney(budget.monthlyLimit)}"
+                        setTextColor(Color.parseColor("#6B7280"))
                         textSize = 13f
-                        setPadding(0, 6, 0, 12)
+                        setPadding(0, 8, 0, 14)
                     }
 
                     val progressBar = ProgressBar(this@AnalyticsActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
                         max = 100
                         progress = percent
                         val barColor = when {
-                            rawPercent >= 100 -> Color.parseColor("#EF5350")
-                            rawPercent >= 85 -> Color.parseColor("#FF7043")
-                            rawPercent >= 50 -> Color.parseColor("#FFA000")
-                            else -> Color.parseColor("#4CAF50")
+                            rawPercent >= 100 -> Color.parseColor("#DC2626")
+                            rawPercent >= 85 -> Color.parseColor("#EA580C")
+                            rawPercent >= 50 -> Color.parseColor("#D97706")
+                            else -> Color.parseColor("#0E5A4E")
                         }
                         progressTintList = ColorStateList.valueOf(barColor)
                     }
 
-                    card.addView(titleText)
+                    card.addView(titleRow)
                     card.addView(amountText)
                     card.addView(progressBar)
                     budgetsContainer.addView(card)
@@ -255,7 +293,7 @@ class AnalyticsActivity : AppCompatActivity() {
             if (breakdown.isEmpty()) {
                 breakdownContainer.addView(TextView(this@AnalyticsActivity).apply {
                     text = "No expenses recorded yet."
-                    setTextColor(Color.parseColor("#B0BEC5"))
+                    setTextColor(Color.parseColor("#6B7280"))
                 })
             } else {
                 for (item in breakdown) {
@@ -265,14 +303,36 @@ class AnalyticsActivity : AppCompatActivity() {
 
                     val row = TextView(this@AnalyticsActivity).apply {
                         text = "• ${item.category}$tag: Ksh ${formatMoney(item.total)} ($share%)"
-                        setTextColor(if (isUnbudgeted) Color.parseColor("#FFAB91") else Color.WHITE)
-                        textSize = 15f
-                        setPadding(16, 12, 16, 12)
+                        setTextColor(if (isUnbudgeted) Color.parseColor("#DC2626") else Color.parseColor("#111827"))
+                        textSize = 14f
+                        setPadding(8, 12, 8, 12)
                     }
                     breakdownContainer.addView(row)
                 }
             }
         }
+    }
+
+    private fun showBudgetOptionsDialog(budget: BudgetEntity) {
+        AlertDialog.Builder(this)
+            .setTitle(budget.category)
+            .setMessage("Monthly Budget: Ksh ${formatMoney(budget.monthlyLimit)}")
+            .setPositiveButton("Edit Limit") { _, _ ->
+                showSetBudgetDialog(budget.category, budget.monthlyLimit)
+            }
+            .setNegativeButton("Delete") { _, _ ->
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        AppDatabase.getDatabase(this@AnalyticsActivity)
+                            .budgetDao()
+                            .deleteBudget(currentUserKey, budget.category)
+                    }
+                    Toast.makeText(this@AnalyticsActivity, "Deleted ${budget.category} budget", Toast.LENGTH_SHORT).show()
+                    loadAnalytics()
+                }
+            }
+            .setNeutralButton("Close", null)
+            .show()
     }
 
     private fun importBankCsv(uri: Uri) {
@@ -293,7 +353,6 @@ class AnalyticsActivity : AppCompatActivity() {
                             }
                         }
 
-                        // Basic CSV split handling Date, Description, Debit, Credit
                         val cols = rowText.split(",")
                         if (cols.size >= 3) {
                             val dateStr = cols[0].replace("\"", "").trim()

@@ -35,7 +35,6 @@ class Home : AppCompatActivity() {
     private val SMS_PERMISSION_CODE = 101
 
     lateinit var welcomeText: TextView
-    lateinit var logoutBtn: Button
     lateinit var netBalanceText: TextView
     lateinit var totalIncomeText: TextView
     lateinit var totalExpenseText: TextView
@@ -75,8 +74,8 @@ class Home : AppCompatActivity() {
         }
 
         val userAvatarText: TextView = findViewById(R.id.user_avatar_text)
+        val topBudgetsIcon: android.view.View = findViewById(R.id.top_budgets_icon)
         welcomeText = findViewById(R.id.welcome_text)
-        logoutBtn = findViewById(R.id.logout_button)
         netBalanceText = findViewById(R.id.net_balance_text)
         totalIncomeText = findViewById(R.id.total_income_text)
         totalExpenseText = findViewById(R.id.total_expense_text)
@@ -90,7 +89,6 @@ class Home : AppCompatActivity() {
         emptyTransactionsText = findViewById(R.id.empty_transactions_text)
         recyclerView = findViewById(R.id.transactions_recycler_view)
 
-        // Setup RecyclerView with LinearLayoutManager
         recyclerView.layoutManager = LinearLayoutManager(this)
         adapter = TransactionAdapter { item ->
             showDeleteDialog(item)
@@ -108,6 +106,15 @@ class Home : AppCompatActivity() {
         checkQueuedTransactions()
 
         handleIncomingSmsIntent(intent)
+
+        // Click avatar to open Pretium-style Profile screen (includes Logout!)
+        userAvatarText.setOnClickListener {
+            startActivity(Intent(this, ProfileActivity::class.java))
+        }
+
+        topBudgetsIcon.setOnClickListener {
+            startActivity(Intent(this, AnalyticsActivity::class.java))
+        }
 
         simulateSmsBtn.setOnClickListener {
             showPasteSmsDialog()
@@ -131,18 +138,6 @@ class Home : AppCompatActivity() {
 
         clearDataBtn.setOnClickListener {
             showClearDataConfirmation()
-        }
-
-        logoutBtn.setOnClickListener {
-            sharedPreferences.edit()
-                .putBoolean("is_logged_in", false)
-                .remove("current_logged_in_user")
-                .apply()
-
-            Toast.makeText(this, "Logged out successfully", Toast.LENGTH_SHORT).show()
-            val intent = Intent(this, MainActivity::class.java)
-            startActivity(intent)
-            finish()
         }
     }
 

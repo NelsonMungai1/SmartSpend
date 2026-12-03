@@ -43,6 +43,7 @@ class AnalyticsActivity : AppCompatActivity() {
     lateinit var unbudgetedSummaryText: TextView
     lateinit var budgetsContainer: LinearLayout
     lateinit var breakdownContainer: LinearLayout
+    lateinit var pieChart: PieChartView
 
     private var currentUserKey: String = ""
 
@@ -89,6 +90,7 @@ class AnalyticsActivity : AppCompatActivity() {
         unbudgetedSummaryText = findViewById(R.id.unbudgeted_summary_text)
         budgetsContainer = findViewById(R.id.budgets_container)
         breakdownContainer = findViewById(R.id.breakdown_container)
+        pieChart = findViewById(R.id.expense_pie_chart)
 
         btnBack.setOnClickListener { finish() }
         navWallet.setOnClickListener { finish() }
@@ -288,25 +290,74 @@ class AnalyticsActivity : AppCompatActivity() {
                 }
             }
 
-            // 3. Render Expense Breakdown (%)
+            // 3. Render Pie Chart & Color Legend
             breakdownContainer.removeAllViews()
+            val palette = listOf(
+                Color.parseColor("#0E5A4E"), // Deep Teal
+                Color.parseColor("#10B981"), // Emerald
+                Color.parseColor("#3B82F6"), // Blue
+                Color.parseColor("#F59E0B"), // Amber
+                Color.parseColor("#EF4444"), // Red
+                Color.parseColor("#8B5CF6"), // Purple
+                Color.parseColor("#EC4899"), // Pink
+                Color.parseColor("#14B8A6")  // Cyan
+            )
+
             if (breakdown.isEmpty()) {
+                pieChart.setData(emptyList())
                 breakdownContainer.addView(TextView(this@AnalyticsActivity).apply {
                     text = "No expenses recorded yet."
                     setTextColor(Color.parseColor("#6B7280"))
                 })
             } else {
-                for (item in breakdown) {
+                val slices = breakdown.mapIndexed { index, item ->
+                    PieChartView.Slice(
+                        label = item.category,
+                        value = item.total,
+                        color = palette[index % palette.size]
+                    )
+                }
+                pieChart.setData(slices)
+
+                breakdown.forEachIndexed { index, item ->
                     val share = if (totalExpense > 0) ((item.total / totalExpense) * 100).toInt() else 0
                     val isUnbudgeted = item.category !in budgetedCategoryNames
                     val tag = if (isUnbudgeted) " [Unbudgeted]" else ""
+                    val dotColor = palette[index % palette.size]
 
-                    val row = TextView(this@AnalyticsActivity).apply {
-                        text = "• ${item.category}$tag: Ksh ${formatMoney(item.total)} ($share%)"
+                    val row = LinearLayout(this@AnalyticsActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        setPadding(8, 10, 8, 10)
+                    }
+
+                    val dot = View(this@AnalyticsActivity).apply {
+                        layoutParams = LinearLayout.LayoutParams(24, 24).apply {
+                            marginEnd = 16
+                        }
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            shape = android.graphics.drawable.GradientDrawable.OVAL
+                            setColor(dotColor)
+                        }
+                    }
+
+                    val labelView = TextView(this@AnalyticsActivity).apply {
+                        text = "${item.category}$tag"
                         setTextColor(if (isUnbudgeted) Color.parseColor("#DC2626") else Color.parseColor("#111827"))
                         textSize = 14f
-                        setPadding(8, 12, 8, 12)
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     }
+
+                    val valView = TextView(this@AnalyticsActivity).apply {
+                        text = "Ksh ${formatMoney(item.total)} ($share%)"
+                        setTextColor(Color.parseColor("#6B7280"))
+                        textSize = 13f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                    }
+
+                    row.addView(dot)
+                    row.addView(labelView)
+                    row.addView(valView)
                     breakdownContainer.addView(row)
                 }
             }

@@ -8,11 +8,13 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
-import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -28,6 +30,8 @@ import com.example.myexpenses.data.TransactionEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.util.Locale
 
 class Home : AppCompatActivity() {
@@ -35,21 +39,30 @@ class Home : AppCompatActivity() {
     private val SMS_PERMISSION_CODE = 101
 
     lateinit var welcomeText: TextView
-    lateinit var netBalanceText: TextView
-    lateinit var totalIncomeText: TextView
     lateinit var totalExpenseText: TextView
+    lateinit var totalBudgetText: TextView
+    lateinit var remainingText: TextView
+    lateinit var budgetPercentBadge: TextView
+    lateinit var expenditureProgress: ProgressBar
     lateinit var totalFeesText: TextView
-    lateinit var simulateSmsBtn: android.view.View
-    lateinit var analyticsBtn: android.view.View
-    lateinit var clearDataBtn: android.view.View
-    lateinit var importCsvShortcut: android.view.View
-    lateinit var navCenterAction: android.view.View
-    lateinit var navBudgets: android.view.View
+    lateinit var simulateSmsBtn: View
+    lateinit var analyticsBtn: View
+    lateinit var clearDataBtn: View
+    lateinit var importCsvShortcut: View
+    lateinit var navCenterAction: View
+    lateinit var navBudgets: View
     lateinit var emptyTransactionsText: TextView
     lateinit var recyclerView: RecyclerView
 
     private lateinit var adapter: TransactionAdapter
     private var currentUserKey: String = ""
+
+    // Direct Bank CSV Statement Picker right on the Home screen!
+    private val csvPickerLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            importBankCsv(uri)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,8 +72,7 @@ class Home : AppCompatActivity() {
         currentUserKey = sharedPreferences.getString("current_logged_in_user", "") ?: ""
 
         if (!isLoggedIn || currentUserKey.isEmpty()) {
-            val intent = Intent(this, MainActivity::class.java)
-            startActivity(intent)
+            startActivity(Intent(this, MainActivity::class.java))
             finish()
             return
         }
@@ -74,11 +86,13 @@ class Home : AppCompatActivity() {
         }
 
         val userAvatarText: TextView = findViewById(R.id.user_avatar_text)
-        val topBudgetsIcon: android.view.View = findViewById(R.id.top_budgets_icon)
+        val topBudgetsIcon: View = findViewById(R.id.top_budgets_icon)
         welcomeText = findViewById(R.id.welcome_text)
-        netBalanceText = findViewById(R.id.net_balance_text)
-        totalIncomeText = findViewById(R.id.total_income_text)
         totalExpenseText = findViewById(R.id.total_expense_text)
+        totalBudgetText = findViewById(R.id.home_total_budget_text)
+        remainingText = findViewById(R.id.home_remaining_text)
+        budgetPercentBadge = findViewById(R.id.home_budget_percent_badge)
+        expenditureProgress = findViewById(R.id.home_expenditure_progress)
         totalFeesText = findViewById(R.id.total_fees_text)
         simulateSmsBtn = findViewById(R.id.simulate_sms_button)
         analyticsBtn = findViewById(R.id.analytics_button)
@@ -104,10 +118,8 @@ class Home : AppCompatActivity() {
         checkSmsPermission()
         checkOverlayPermission()
         checkQueuedTransactions()
-
         handleIncomingSmsIntent(intent)
 
-        // Click avatar to open Pretium-style Profile screen (includes Logout!)
         userAvatarText.setOnClickListener {
             startActivity(Intent(this, ProfileActivity::class.java))
         }
@@ -116,19 +128,10 @@ class Home : AppCompatActivity() {
             startActivity(Intent(this, AnalyticsActivity::class.java))
         }
 
-        simulateSmsBtn.setOnClickListener {
-            showPasteSmsDialog()
-        }
-
-        navCenterAction.setOnClickListener {
-            showPasteSmsDialog()
-        }
+        simulateSmsBtn.setOnClickListener { showPasteSmsDialog() }
+        navCenterAction.setOnClickListener { showPasteSmsDialog() }
 
         analyticsBtn.setOnClickListener {
-            startActivity(Intent(this, AnalyticsActivity::class.java))
-        }
-
-        importCsvShortcut.setOnClickListener {
             startActivity(Intent(this, AnalyticsActivity::class.java))
         }
 
@@ -136,9 +139,19 @@ class Home : AppCompatActivity() {
             startActivity(Intent(this, AnalyticsActivity::class.java))
         }
 
-        clearDataBtn.setOnClickListener {
-            showClearDataConfirmation()
+        // Bank CSV Upload directly on Main Page!
+        importCsvShortcut.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Import Bank Statement (CSV)")
+                .setMessage("Select a .csv bank statement exported from Equity, KCB, Co-op, or NCBA.\n\nColumns: Date, Description, Debit, Credit")
+                .setPositiveButton("Choose CSV File") { _, _ ->
+                    csvPickerLauncher.launch("text/*")
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
         }
+
+        clearDataBtn.setOnClickListener { showClearDataConfirmation() }
     }
 
     override fun onResume() {
@@ -167,21 +180,26 @@ class Home : AppCompatActivity() {
 
     private fun loadDashboardDataFromDatabase() {
         lifecycleScope.launch {
-            val dao = AppDatabase.getDatabase(this@Home).transactionDao()
+            val db = AppDatabase.getDatabase(this@Home)
 
-            val (income, expense, fees, list) = withContext(Dispatchers.IO) {
-                val inc = dao.getTotalIncome(currentUserKey)
-                val exp = dao.getTotalExpense(currentUserKey)
-                val f = dao.getTotalFees(currentUserKey)
-                val txs = dao.getAllTransactions(currentUserKey)
-                Quadruple(inc, exp, f, txs)
+            val (totalBudget, expense, fees, list) = withContext(Dispatchers.IO) {
+                val budgets = db.budgetDao().getAllBudgets(currentUserKey)
+                val bTotal = budgets.sumOf { it.monthlyLimit }
+                val exp = db.transactionDao().getTotalExpense(currentUserKey)
+                val f = db.transactionDao().getTotalFees(currentUserKey)
+                val txs = db.transactionDao().getAllTransactions(currentUserKey)
+                Quadruple(bTotal, exp, f, txs)
             }
 
-            val netBalance = income - expense - fees
-            netBalanceText.text = "Ksh ${formatMoney(netBalance)}"
-            totalIncomeText.text = "Ksh ${formatMoney(income)}"
+            val remaining = totalBudget - expense
+            val percent = if (totalBudget > 0) ((expense / totalBudget) * 100).toInt() else 0
+
             totalExpenseText.text = "Ksh ${formatMoney(expense)}"
+            totalBudgetText.text = "Ksh ${formatMoney(totalBudget)}"
+            remainingText.text = "Ksh ${formatMoney(remaining)}"
             totalFeesText.text = "Ksh ${formatMoney(fees)}"
+            budgetPercentBadge.text = if (totalBudget > 0) "$percent% of Budget" else "No Budget Set"
+            expenditureProgress.progress = percent.coerceIn(0, 100)
 
             if (list.isEmpty()) {
                 emptyTransactionsText.visibility = View.VISIBLE
@@ -195,6 +213,68 @@ class Home : AppCompatActivity() {
     }
 
     private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private fun importBankCsv(uri: Uri) {
+        lifecycleScope.launch {
+            var importedCount = 0
+            withContext(Dispatchers.IO) {
+                val dao = AppDatabase.getDatabase(this@Home).transactionDao()
+                contentResolver.openInputStream(uri)?.use { inputStream ->
+                    val reader = BufferedReader(InputStreamReader(inputStream))
+                    var line: String?
+                    var isHeader = true
+                    while (reader.readLine().also { line = it } != null) {
+                        val rowText = line?.trim() ?: continue
+                        if (isHeader) {
+                            isHeader = false
+                            if (rowText.contains("Date", ignoreCase = true) || rowText.contains("Description", ignoreCase = true)) {
+                                continue
+                            }
+                        }
+
+                        val cols = rowText.split(",")
+                        if (cols.size >= 3) {
+                            val dateStr = cols[0].replace("\"", "").trim()
+                            val desc = cols[1].replace("\"", "").trim()
+                            val debit = cols[2].replace("\"", "").replace("KES", "").trim().toDoubleOrNull() ?: 0.0
+                            val credit = if (cols.size >= 4) {
+                                cols[3].replace("\"", "").replace("KES", "").trim().toDoubleOrNull() ?: 0.0
+                            } else 0.0
+
+                            // Focus on expenses (debits) for budget tracking
+                            val amount = if (debit > 0) debit else credit
+                            val isIncome = credit > 0 && debit == 0.0
+
+                            if (amount > 0.0 && !isIncome) {
+                                val txCode = "CSV_${dateStr}_${amount}_${desc.take(5)}".hashCode().toString()
+                                if (dao.findByTxCode(currentUserKey, txCode) == null) {
+                                    dao.insertTransaction(
+                                        TransactionEntity(
+                                            userKey = currentUserKey,
+                                            txCode = txCode,
+                                            amount = amount,
+                                            fee = 0.0,
+                                            party = desc,
+                                            provider = "BANK CSV",
+                                            transactionDate = dateStr,
+                                            transactionTime = "",
+                                            isIncome = false,
+                                            isSelfTransfer = false,
+                                            category = "Bank Statement Expense",
+                                            reason = desc
+                                        )
+                                    )
+                                    importedCount++
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Toast.makeText(this@Home, "Imported $importedCount expenses from CSV!", Toast.LENGTH_LONG).show()
+            loadDashboardDataFromDatabase()
+        }
+    }
 
     private fun showDeleteDialog(item: TransactionEntity) {
         AlertDialog.Builder(this)
@@ -300,14 +380,22 @@ class Home : AppCompatActivity() {
     private fun showPasteSmsDialog() {
         val sampleSms = "SCD45XYZ12 Confirmed. Ksh1,500.00 sent to JOHN DOE 0712345678 on 14/4/26 at 2:15 PM. New M-PESA balance is Ksh4,200.00. Transaction cost, Ksh23.00."
 
-        val inputBox = EditText(this)
-        inputBox.setText(sampleSms)
-        inputBox.setPadding(40, 30, 40, 30)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(50, 24, 50, 10)
+        }
+        val inputBox = EditText(this).apply {
+            setText(sampleSms)
+            setBackgroundResource(R.drawable.pretium_input_bg)
+            setPadding(32, 28, 32, 28)
+            textSize = 14f
+        }
+        container.addView(inputBox)
 
         AlertDialog.Builder(this)
-            .setTitle("Paste or Test SMS")
-            .setMessage("Edit or paste an M-Pesa / Bank message below:")
-            .setView(inputBox)
+            .setTitle("Test M-Pesa / Bank SMS")
+            .setMessage("Paste an SMS below to trigger the floating categorization card:")
+            .setView(container)
             .setPositiveButton("Process SMS") { _, _ ->
                 val smsText = inputBox.text.toString().trim()
                 if (smsText.isNotEmpty()) {
@@ -325,14 +413,14 @@ class Home : AppCompatActivity() {
     private fun showClearDataConfirmation() {
         AlertDialog.Builder(this)
             .setTitle("Reset Financial Data")
-            .setMessage("Are you sure you want to clear all your recorded transactions from the database? Your login account will stay intact.")
+            .setMessage("Are you sure you want to clear all recorded transactions from the database? Your login account and budgets will stay intact.")
             .setPositiveButton("Reset") { _, _ ->
                 lifecycleScope.launch {
                     withContext(Dispatchers.IO) {
                         AppDatabase.getDatabase(this@Home).transactionDao().clearAllForUser(currentUserKey)
                     }
                     loadDashboardDataFromDatabase()
-                    Toast.makeText(this@Home, "All database transactions cleared!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@Home, "Transactions cleared!", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton("Cancel", null)

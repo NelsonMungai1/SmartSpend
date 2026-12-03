@@ -40,9 +40,12 @@ class Home : AppCompatActivity() {
     lateinit var totalIncomeText: TextView
     lateinit var totalExpenseText: TextView
     lateinit var totalFeesText: TextView
-    lateinit var simulateSmsBtn: Button
-    lateinit var analyticsBtn: Button
-    lateinit var clearDataBtn: Button
+    lateinit var simulateSmsBtn: android.view.View
+    lateinit var analyticsBtn: android.view.View
+    lateinit var clearDataBtn: android.view.View
+    lateinit var importCsvShortcut: android.view.View
+    lateinit var navCenterAction: android.view.View
+    lateinit var navBudgets: android.view.View
     lateinit var emptyTransactionsText: TextView
     lateinit var recyclerView: RecyclerView
 
@@ -81,6 +84,9 @@ class Home : AppCompatActivity() {
         simulateSmsBtn = findViewById(R.id.simulate_sms_button)
         analyticsBtn = findViewById(R.id.analytics_button)
         clearDataBtn = findViewById(R.id.clear_data_button)
+        importCsvShortcut = findViewById(R.id.import_csv_shortcut)
+        navCenterAction = findViewById(R.id.nav_center_action)
+        navBudgets = findViewById(R.id.nav_budgets)
         emptyTransactionsText = findViewById(R.id.empty_transactions_text)
         recyclerView = findViewById(R.id.transactions_recycler_view)
 
@@ -107,9 +113,20 @@ class Home : AppCompatActivity() {
             showPasteSmsDialog()
         }
 
+        navCenterAction.setOnClickListener {
+            showPasteSmsDialog()
+        }
+
         analyticsBtn.setOnClickListener {
-            val intent = Intent(this, AnalyticsActivity::class.java)
-            startActivity(intent)
+            startActivity(Intent(this, AnalyticsActivity::class.java))
+        }
+
+        importCsvShortcut.setOnClickListener {
+            startActivity(Intent(this, AnalyticsActivity::class.java))
+        }
+
+        navBudgets.setOnClickListener {
+            startActivity(Intent(this, AnalyticsActivity::class.java))
         }
 
         clearDataBtn.setOnClickListener {
